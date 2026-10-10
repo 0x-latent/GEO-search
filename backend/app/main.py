@@ -58,16 +58,8 @@ PUBLIC_PATHS = {"/article-submit.html", "/api/health", "/favicon.ico"}
 
 
 def _portal_user(request: Request) -> dict | None:
-    if not PORTAL_SECRET:
-        return None
-    provided = request.headers.get("x-portal-secret", "")
-    if not provided or not secrets.compare_digest(provided, PORTAL_SECRET):
-        return None
-    username = (request.headers.get("x-portal-user") or "").strip()
-    if not username:
-        return None
-    role = (request.headers.get("x-portal-role") or "user").strip().lower()
-    return {"username": username, "role": role if role in ("admin", "user") else "user"}
+    from .portal_identity import resolve
+    return resolve(request.headers, PORTAL_SECRET)
 
 
 @app.middleware("http")
