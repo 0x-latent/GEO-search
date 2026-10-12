@@ -28,9 +28,17 @@ def get_project(project_id, conn=None):
     return unpack(row)
 
 
+def is_approver(step, user):
+    if 'subject' in step:
+        return bool(step['subject']) and step['subject'] == user.get('subject')
+    # Historical slots retain their explicitly mapped owner key, never the
+    # current display name. New HTTP assignments always carry a subject.
+    return step['username'] == user['username']
+
+
 def can_access(project, user):
     return (user["role"] == "admin" or user["username"] == project["owner_username"]
-            or any(s["username"] == user["username"] for s in project["approval_steps"]))
+            or any(is_approver(s, user) for s in project["approval_steps"]))
 
 
 def require_access(project, user, *, manage=False):
@@ -60,7 +68,8 @@ def create_project(values, user):
         raise ValueError("包含无效产品")
     if any(not s["username"].strip() or not s["name"].strip() for s in steps):
         raise ValueError("审批节点须填写岗位名称和门户用户名")
-    steps = [{"name": s["name"].strip(), "username": s["username"].strip()} for s in steps]
+    steps = [{"name": s["name"].strip(), "username": s["username"].strip(),
+              **({"subject": s["subject"]} if 'subject' in s else {})} for s in steps]
     kb_products = values.get("kb_products", {})
     if not set(kb_products) <= set(products) or any(not v.strip() for v in kb_products.values()):
         raise ValueError("知识库产品映射无效")
@@ -142,7 +151,7 @@ def decide(submission_id, user, action, version, step, feedback, finding_ids):
         active(p)
         if row["status"] != "awaiting_admin" or row["current_version"] != version or row["approval_step"] != step:
             raise ValueError("稿件版本或审批节点已变化，请刷新后重试")
-        if step >= len(p["approval_steps"]) or p["approval_steps"][step]["username"] != user["username"]:
+        if step >= len(p["approval_steps"]) or not is_approver(p["approval_steps"][step], user):
             raise PermissionError("仅当前指定审批人可以作出决定")
         if action != "approve" and not feedback.strip():
             raise ValueError("退回或不予采用须填写原因")
@@ -185,7 +194,7 @@ def resolve_finding(submission_id, finding_id, user, version, step, note):
         active(p)
         if row["status"] != "awaiting_admin" or row["current_version"] != version or row["approval_step"] != step:
             raise ValueError("稿件已变化，请刷新")
-        if p["approval_steps"][step]["username"] != user["username"]:
+        if not is_approver(p["approval_steps"][step], user):
             raise PermissionError("仅当前指定审批人可核实问题")
         cur = conn.execute("""UPDATE article_review_findings SET reviewer_note=? WHERE finding_id=?
             AND job_id=(SELECT job_id FROM article_review_jobs WHERE submission_id=? AND version=?)""",

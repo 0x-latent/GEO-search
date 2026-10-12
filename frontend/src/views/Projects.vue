@@ -4,22 +4,24 @@ import { useRoute } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { api, apiJson, appUrl } from '@/api/client';
 import { useSessionStore } from '@/stores/session';
+import { isApprover } from '@/utils/projectIdentity';
 
 const session = useSessionStore();
 const route = useRoute();
 const projects = ref([]), options = ref({ products: [], companies: [] });
 const selected = ref(null), detail = ref(null), creating = ref(false), busy = ref(false);
+const reviewers = ref([]);
 const tab = ref('submissions'), inviteLink = ref(''), feedback = ref(''), notes = ref(''), visibleFindings = ref([]);
 const form = reactive({ name: '', brief: '', product_codes: [], company_ids: [], channels: [], target_questions: '',
-  kb_products: {}, approval_steps: [{ name: '专家审核', username: '' }], monitor_interval_hours: 24,
+  kb_products: {}, approval_steps: [{ name: '专家审核', subject: '' }], monitor_interval_hours: 24,
   submission_deadline: null, monitor_until: null });
 const invite = reactive({ company_id: '', expires_at: '', max_submissions: 20 });
 const labels = { queued: '待核验', reviewing: 'Agent 核验中', awaiting_admin: '待指定人员审批', revision_requested: '待代理修改',
   approved_waiting_publication: '可发布', publication_pending: '待发布验收', publication_accepted: '验收通过，正在登记',
   tracked: '已发布 · 追踪中', rejected: '不予采用', review_failed: '核验异常', blocked_missing_kb: '知识待核实' };
 const currentApprover = computed(() => detail.value?.approval_steps?.[detail.value?.approval_step]);
-const canDecide = computed(() => selected.value?.status === 'active' && detail.value?.status === 'awaiting_admin' && currentApprover.value?.username === session.user?.username);
-const myPending = computed(() => selected.value?.submissions.filter(s => s.status === 'awaiting_admin' && selected.value.approval_steps[s.approval_step]?.username === session.user?.username).length || 0);
+const canDecide = computed(() => selected.value?.status === 'active' && detail.value?.status === 'awaiting_admin' && isApprover(currentApprover.value, session.user));
+const myPending = computed(() => selected.value?.submissions.filter(s => s.status === 'awaiting_admin' && isApprover(selected.value.approval_steps[s.approval_step], session.user)).length || 0);
 const currentMetrics = computed(() => selected.value?.snapshots?.[0]?.result);
 
 async function run(fn) {
@@ -43,6 +45,12 @@ async function openSubmission(row) {
   feedback.value = ''; visibleFindings.value = detail.value.findings?.filter(f => f.external_visible).map(f => f.finding_id) || [];
 }
 function endpoint(action) { return `/api/projects/${selected.value.project_id}/submissions/${detail.value.submission_id}/${action}`; }
+async function openCreate() {
+  await run(async () => {
+    reviewers.value = await api('/api/projects/reviewers');
+    creating.value = true;
+  });
+}
 async function create() {
   await run(async () => {
     const result = await apiJson('/api/projects', 'POST', { ...form, kb_products: Object.fromEntries(Object.entries(form.kb_products).filter(([k,v]) => form.product_codes.includes(k) && v?.trim())) });
@@ -93,7 +101,7 @@ onMounted(() => run(async () => { await load(); if (route.query.project) await o
 
 <template>
   <main class="projects-page" v-loading="busy">
-    <div class="project-heading"><div><h1>项目协作</h1><p>代理投稿、知识核验、审批发布与效果追踪</p></div><el-space><el-button @click="run(load)">刷新</el-button><el-button type="primary" @click="creating=true">建立项目</el-button></el-space></div>
+    <div class="project-heading"><div><h1>项目协作</h1><p>代理投稿、知识核验、审批发布与效果追踪</p></div><el-space><el-button @click="run(load)">刷新</el-button><el-button type="primary" @click="openCreate">建立项目</el-button></el-space></div>
     <el-alert v-if="!options.knowledge_connected" title="项目审稿的知识库连接尚未配置。可以先建立项目和邀请，稿件提交后将等待知识库就绪。" type="warning" :closable="false" show-icon />
     <el-table :data="projects" @row-click="p => run(() => openProject(p.project_id))" class="project-list">
       <el-table-column prop="name" label="项目" min-width="200" /><el-table-column prop="owner_username" label="负责人" width="140" />
@@ -113,9 +121,9 @@ onMounted(() => run(async () => { await load(); if (route.query.project) await o
         <el-form-item label="目标问题"><el-input v-model="form.target_questions" type="textarea" placeholder="目标消费者搜索问题，作为审稿及复盘参考" /></el-form-item>
         <el-collapse><el-collapse-item title="知识库产品映射（编号不同时填写）"><el-form-item v-for="code in form.product_codes" :key="code" :label="code"><el-input v-model="form.kb_products[code]" :placeholder="`默认使用 ${code}`" /></el-form-item></el-collapse-item></el-collapse>
         <h3>指定审批人 · 按顺序审批</h3>
-        <div v-for="(step,index) in form.approval_steps" :key="index" class="step-row"><span>{{ index+1 }}</span><el-input v-model="step.name" placeholder="节点名称，如专家审核" /><el-input v-model="step.username" placeholder="审批人的门户用户名" /><el-button :disabled="form.approval_steps.length===1" @click="form.approval_steps.splice(index,1)">移除</el-button></div>
-        <el-button :disabled="form.approval_steps.length>=10" @click="form.approval_steps.push({name:'负责人终审',username:''})">追加审批节点</el-button>
-        <p class="muted">使用已有门户账户的准确用户名。项目建立后固定此审批顺序，所有节点通过才能发布。</p>
+        <div v-for="(step,index) in form.approval_steps" :key="index" class="step-row"><span>{{ index+1 }}</span><el-input v-model="step.name" placeholder="节点名称，如专家审核" /><el-select v-model="step.subject" filterable placeholder="选择审批人"><el-option v-for="person in reviewers" :key="person.subject" :label="person.username" :value="person.subject" /></el-select><el-button :disabled="form.approval_steps.length===1" @click="form.approval_steps.splice(index,1)">移除</el-button></div>
+        <el-button :disabled="form.approval_steps.length>=10" @click="form.approval_steps.push({name:'负责人终审',subject:''})">追加审批节点</el-button>
+        <p class="muted">从已获 GEO 访问权限的人员中选择。项目建立后固定审批人员和顺序，所有节点通过才能发布。</p>
         <el-row :gutter="16"><el-col :span="12"><el-form-item label="投稿截止（可选）"><el-date-picker v-model="form.submission_deadline" type="datetime" value-format="YYYY-MM-DDTHH:mm:ssZ" /></el-form-item></el-col><el-col :span="12"><el-form-item label="监测结束（可选）"><el-date-picker v-model="form.monitor_until" type="datetime" value-format="YYYY-MM-DDTHH:mm:ssZ" /></el-form-item></el-col></el-row>
         <el-form-item label="监测间隔（小时）"><el-input-number v-model="form.monitor_interval_hours" :min="1" :max="720" /></el-form-item>
       </el-form><template #footer><el-button @click="creating=false">取消</el-button><el-button type="primary" :loading="busy" @click="create">创建项目</el-button></template>

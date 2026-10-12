@@ -63,7 +63,7 @@ def logout(request: Request, response: Response) -> dict[str, str]:
 @router.get("/me")
 def me(request: Request) -> dict[str, Any]:
     user = _current_user(request)
-    return {**user, "username": user.get("display_username", user["username"])}
+    return {**user, "owner_key": user["username"], "username": user.get("display_username", user["username"])}
 
 
 @router.put("/me/password")

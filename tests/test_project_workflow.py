@@ -26,8 +26,8 @@ def workflow():
     harness = legacy_tests.ContributorStoreTests()
     harness.setUp()
     company = cs.create_company('项目代理', 'admin')
-    def create(name='项目 A'):
-        p = ps.create_project({'name': name, 'brief': '核对产品表达', 'product_codes': ['p1'],
+    def create(name='项目 A', project=None):
+        p = project or ps.create_project({'name': name, 'brief': '核对产品表达', 'product_codes': ['p1'],
             'company_ids': [company['company_id']], 'approval_steps': [{'name': '专家', 'username': 'expert'}, {'name': '终审', 'username': 'owner'}],
             'channels': ['官网'], 'kb_products': {'p1': 'AN'}}, OWNER)
         inv = cs.create_invite(company['company_id'], 'owner', ['p1'], cs._iso(cs._now_dt()+timedelta(days=2)), 1, p['project_id'])
@@ -399,3 +399,72 @@ def test_large_project_context_reaches_models_without_truncation(workflow, monke
     else:
         assert detail['status'] == 'awaiting_admin'
         assert json.loads(detail['report']['knowledge_snapshot_json']) == snapshots[0]
+
+
+@pytest.mark.parametrize('legacy_mapping', [False, True])
+def test_portal_subject_reviewers_complete_http_approval_after_rename(workflow, monkeypatch, legacy_mapping):
+    from backend.app.portal_identity import resolve
+    from backend.app.api.auth_routes import router as auth_router
+    from backend.app.services import portal_directory
+    mapping = {'expert-sub': 'historical-expert'} if legacy_mapping else {}
+    monkeypatch.setenv('GEO_PORTAL_OWNER_BINDINGS', json.dumps(mapping))
+    people = [{'subject': 'expert-sub', 'username': 'expert'}, {'subject': 'owner-sub', 'username': 'owner'}]
+    monkeypatch.setattr(portal_directory, 'reviewers', lambda: people)
+    secret = 'test-only-geo-gateway-' * 2
+    def headers(subject, name):
+        return {'x-portal-secret': secret, 'x-portal-subject': subject, 'x-portal-user': name, 'x-portal-role': 'user'}
+    owner = headers('owner-sub', 'owner')
+    expert = headers('expert-sub', 'renamed-expert')
+    stranger = headers('another-sub', 'expert')
+    app = FastAPI()
+    @app.middleware('http')
+    async def identity(request: Request, call_next):
+        request.state.user = resolve(request.headers, secret)
+        return await call_next(request)
+    app.include_router(auth_router)
+    app.include_router(project_router)
+    values = {'name': 'Stable reviewers', 'brief': 'Test', 'product_codes': ['p1'],
+              'company_ids': [cs.list_companies()[0]['company_id']],
+              'approval_steps': [{'name': 'Expert', 'subject': 'expert-sub', 'username': 'forged-display'},
+                                 {'name': 'Owner', 'subject': 'owner-sub'}],
+              'kb_products': {'p1': 'AN'}}
+    with TestClient(app) as client:
+        assert client.get('/api/projects/reviewers').status_code == 401
+        assert client.get('/api/projects/reviewers', headers=owner).json() == people
+        response = client.post('/api/projects', headers=owner, json=values)
+        assert response.status_code == 200, response.text
+        project = response.json()
+        assert project['approval_steps'][0] == {'name': 'Expert', 'subject': 'expert-sub', 'username': 'expert'}
+        _, _, sub, _, _ = workflow(project=project)
+        finish_review(monkeypatch, [{'excerpt': 'test', 'evidence': 'test', 'blocks_publication': True}])
+        pid, sid = project['project_id'], sub['submission_id']
+        path = f'/api/projects/{pid}/submissions/{sid}'
+        assert client.get(f'/api/projects/{pid}', headers=stranger).status_code == 403
+        assert client.get(f'/api/projects/{pid}', headers=expert).status_code == 200
+        me = client.get('/api/auth/me', headers=expert).json()
+        assert me['subject'] == 'expert-sub' and me['username'] == 'renamed-expert'
+        assert me['owner_key'] == ('historical-expert' if legacy_mapping else 'portal-sub:expert-sub')
+        detail = client.get(path, headers=expert).json()
+        assert detail['approval_steps'][0]['subject'] == me['subject']
+        fid = detail['findings'][0]['finding_id']
+        assert client.post(path + '/decisions', headers=owner,
+                           json={'action': 'approve', 'version': 1, 'step': 0}).status_code == 403
+        # Directory downtime cannot strip an already assigned stable reviewer.
+        def offline():
+            raise portal_directory.DirectoryUnavailable('offline')
+        monkeypatch.setattr(portal_directory, 'reviewers', offline)
+        assert client.get('/api/projects/reviewers', headers=owner).status_code == 503
+        assert client.post('/api/projects', headers=owner, json=values).status_code == 503
+        response = client.post(path + '/findings/' + fid, headers=expert,
+                               json={'version': 1, 'step': 0, 'note': 'Verified against source'})
+        assert response.status_code == 200, response.text
+        response = client.post(path + '/decisions', headers=expert,
+                               json={'action': 'approve', 'version': 1, 'step': 0})
+        assert response.status_code == 200 and response.json()['approval_step'] == 1
+        response = client.post(path + '/decisions', headers=owner,
+                               json={'action': 'approve', 'version': 1, 'step': 1})
+        assert response.status_code == 200 and response.json()['status'] == 'approved_waiting_publication'
+        monkeypatch.setattr(portal_directory, 'reviewers', lambda: people[1:])
+        assert client.post('/api/projects', headers=owner, json=values).status_code == 400
+        values['approval_steps'] = [{'name': 'Expert', 'username': 'expert'}]
+        assert client.post('/api/projects', headers=owner, json=values).status_code == 422

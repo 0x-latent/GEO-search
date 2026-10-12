@@ -7,7 +7,7 @@ from fastapi import APIRouter, Request, HTTPException
 from pydantic import BaseModel, Field
 
 from .auth_routes import _current_user
-from ..services import project_store as ps, contributor_store as cs
+from ..services import project_store as ps, contributor_store as cs, portal_directory
 
 router = APIRouter(prefix="/api/projects")
 
@@ -23,7 +23,7 @@ def call(fn, *args, **kwargs):
 
 class Step(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    username: str = Field(min_length=1, max_length=128)
+    subject: str = Field(min_length=1, max_length=128)
 
 
 class ProjectPayload(BaseModel):
@@ -94,6 +94,15 @@ def options(request: Request):
             'knowledge_connected': bool(os.environ.get('GEO_KB_URL') and os.environ.get('GEO_KB_KEY'))}
 
 
+@router.get('/reviewers')
+def reviewers(request: Request):
+    _current_user(request)
+    try:
+        return portal_directory.reviewers()
+    except portal_directory.DirectoryUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
 @router.get('')
 def projects(request: Request):
     return ps.list_projects(_current_user(request))
@@ -101,7 +110,17 @@ def projects(request: Request):
 
 @router.post('')
 def create(payload: ProjectPayload, request: Request):
-    return call(ps.create_project, payload.model_dump(), _current_user(request))
+    user = _current_user(request)
+    directory = {row['subject']: row for row in reviewers(request)}
+    values = payload.model_dump()
+    steps = []
+    for step in values['approval_steps']:
+        person = directory.get(step['subject'])
+        if person is None:
+            raise HTTPException(400, '审批人已停用或没有 GEO 权限，请重新选择')
+        steps.append({**step, 'username': person['username']})
+    values['approval_steps'] = steps
+    return call(ps.create_project, values, user)
 
 
 @router.get('/{pid}')

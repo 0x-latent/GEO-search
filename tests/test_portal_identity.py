@@ -31,3 +31,15 @@ def test_only_explicit_unique_mapping_can_use_legacy_data(monkeypatch):
     assert resolve(headers(), SECRET)['username'] == 'old-name'
     monkeypatch.setenv('GEO_PORTAL_OWNER_BINDINGS', json.dumps({'subject-1': 'alice', 'subject-2': 'ALICE'}))
     assert resolve(headers(), SECRET) is None
+
+
+def test_legacy_approval_requires_reviewed_owner_mapping(monkeypatch):
+    from backend.app.services.project_store import is_approver
+    step = {'name': 'Review', 'username': 'alice'}
+    monkeypatch.delenv('GEO_PORTAL_OWNER_BINDINGS', raising=False)
+    assert not is_approver(step, resolve(headers(), SECRET))
+    monkeypatch.setenv('GEO_PORTAL_OWNER_BINDINGS', json.dumps({'subject-1': 'alice'}))
+    user = resolve(headers(name='renamed'), SECRET)
+    assert is_approver(step, user)
+    assert not is_approver(step, resolve(headers(subject='subject-2'), SECRET))
+    assert me(SimpleNamespace(state=SimpleNamespace(user=user)))['owner_key'] == 'alice'
