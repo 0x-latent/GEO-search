@@ -47,3 +47,10 @@
 当前正式库剩余 2 份空归属数据集、1 个未确认的个人配置目录，继续保留未认领；旧 pre_v2 备份不重复统计。管理员及其知识库导入记录保持原样，其他业务行内容摘要不变，数据库完整性通过。服务未重启、未推送代码、未修改网关或生产 subject 映射；本次是已授权测试数据清理，不是统一身份上线。
 
 执行证据仍在私有 geo-retirement-20261013：production-backups、production-before/expected-private.json、production-journal.json、applied.json、independent-verification.json 和文件摘要。回滚只针对明确的被删记录/文件，不能将整库旧会话无差别恢复到生产；生产绑定与真实网关验收另行执行。
+
+
+### 管理员旧归属续接（2026-10-13，隔离通过）
+
+旧管理员 → 门户管理员的关系已由用户明确确认。使用已提交源码 `064fab6` 的身份解析实现、清理后的 jobs.sqlite 副本和门户副本临时 subject，在无网络、只读根目录容器验证 GEO_PORTAL_OWNER_BINDINGS：精确复用旧管理员归属、其 1 条知识库导入记录保持可查；显示名变化不改变 owner，无映射的同名普通身份不认领旧 owner；错误密钥、缺失身份、错误角色及重复 owner 映射均拒绝。副本数据库文件摘要不变，不需要改写历史业务记录或迁移旧账号库。
+
+私有输入与结果在 geo-retirement-20261013/admin-trial-binding-private.json、verify-admin-binding.py、admin-binding-verified.json。此为身份解析与归属查询验证，未调用真实网关；生产未配置此试验映射。正式发布须使用正式门户 subject 重新生成唯一映射并核验，不能将临时 subject 用于生产。剩余 1 个无法确认归属的配置目录及 2 份空归属数据集保持原位、未认领，不将其划给管理员个人身份；全局管理员既有审阅权限保留。
